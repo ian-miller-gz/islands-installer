@@ -70,6 +70,18 @@ Describe 'install.ps1' {
     Test-Path "$Prefix.lock" | Should -BeFalse
   }
 
+  It 'lays the prefix for a host started from PowerShell 7' {
+    # Such a host hands on the module folders of that version. PowerShell 7
+    # corrects them for a Windows PowerShell it starts itself, so cmd stands between.
+    $kept = $env:PSModulePath
+    try {
+      $env:PSModulePath = "$env:ProgramFiles\PowerShell\Modules;$env:ProgramFiles\PowerShell\7\Modules;$kept"
+      $said = & cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -File `"$Install`" 2>&1"
+      $LASTEXITCODE | Should -Be 0 -Because ($said | Out-String)
+    } finally { $env:PSModulePath = $kept }
+    (Record)['version'] | Should -Be '0.4.1'
+  }
+
   It 'checks the line' {
     (Run @('check')).Code | Should -Be 11
     Run @() | Out-Null
@@ -101,6 +113,25 @@ Describe 'install.ps1' {
     Test-Path (Join-Path $Prefix 'configs\links.yaml') | Should -BeTrue
     Get-Content (Join-Path $Prefix 'configs\make.yaml') | Should -Be 'ENGINE_VERSION: 0.4.2'
     Get-Content (Join-Path "$Prefix.previous" 'configs\make.yaml') | Should -Be 'ENGINE_VERSION: 0.4.1'
+  }
+
+  It 'updates for a launcher that starts it inside the folder' {
+    # Launchers up to 0.2.20 do: the installer works in the folder that is to be
+    # moved, and it is handed a log that stands there, open.
+    Run @() | Out-Null
+    & $Python -I (Join-Path $Here 'forge.py') $ForgeRoot --version 0.4.1 --version 0.4.2 `
+      --stable 0.4.2 --latest 0.4.2 --platform windows-x64 | Out-Null
+    New-Item -ItemType Directory -Force (Join-Path $Prefix 'logs') | Out-Null
+    $launcher = Start-Process ping -ArgumentList '-n', '6', '127.0.0.1' -PassThru -WindowStyle Hidden
+    $line = "start `"`" /b powershell -NoProfile -ExecutionPolicy Bypass -File installer\install.ps1 update -Channel stable -Wait $($launcher.Id) > logs\islands.log 2>&1"
+    Start-Process cmd -ArgumentList "/c $line" -WorkingDirectory $Prefix -WindowStyle Hidden
+    foreach ($try in 1..80) {
+      Start-Sleep -Milliseconds 500
+      if ((Test-Path "$Prefix.previous") -and (Test-Path (Join-Path $Prefix 'installed.yaml')) -and
+          (Record)['version'] -eq '0.4.2' -and -not (Test-Path "$Prefix.lock")) { break }
+    }
+    $said = Get-Content (Join-Path $Prefix 'logs\islands.log') -ErrorAction SilentlyContinue | Out-String
+    (Record)['version'] | Should -Be '0.4.2' -Because $said
   }
 
   It 'rolls back' {
@@ -178,6 +209,6 @@ Describe 'install.ps1' {
 
   It 'refuses a channel with a version' {
     (Run @('-Channel', 'latest', '-Version', '0.4.1')).Code | Should -Be 2
-    (Run @('version')).Text.Trim() | Should -Be '1.0.4'
+    (Run @('version')).Text.Trim() | Should -Be '1.0.5'
   }
 }

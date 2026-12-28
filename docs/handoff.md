@@ -68,3 +68,9 @@ installer: 0.1.0
 
 `channel` is empty after `--version X.Y.Z`; `check` and `update` then
 fall back to `stable` unless `--channel` is given.
+
+Windows moves no folder that a process works in or holds a file of. A
+host therefore starts the installer in the temporary folder and hands on
+no open file. Hosts up to launcher 0.2.20 do neither; an installer that
+finds itself inside the prefix with a `-Wait` starts again outside it and
+ends, so its first process says nothing about how the update went.
