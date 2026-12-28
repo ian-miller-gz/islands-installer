@@ -20,6 +20,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# A host started from PowerShell 7 hands on the module folders of that version,
+# and Windows PowerShell finds no Get-FileHash there: this version's come first.
+$env:PSModulePath = "$(Join-Path $PSHOME 'Modules');$env:PSModulePath"
 
 $InstallerVersion = '1.0.4'
 $Forge = if ($env:ISLANDS_FORGE) { $env:ISLANDS_FORGE } else { 'https://github.com' }
