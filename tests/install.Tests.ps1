@@ -70,6 +70,18 @@ Describe 'install.ps1' {
     Test-Path "$Prefix.lock" | Should -BeFalse
   }
 
+  It 'lays the prefix for a host started from PowerShell 7' {
+    # Such a host hands on the module folders of that version. PowerShell 7
+    # corrects them for a Windows PowerShell it starts itself, so cmd stands between.
+    $kept = $env:PSModulePath
+    try {
+      $env:PSModulePath = "$env:ProgramFiles\PowerShell\Modules;$env:ProgramFiles\PowerShell\7\Modules;$kept"
+      $said = & cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -File `"$Install`" 2>&1"
+      $LASTEXITCODE | Should -Be 0 -Because ($said | Out-String)
+    } finally { $env:PSModulePath = $kept }
+    (Record)['version'] | Should -Be '0.4.1'
+  }
+
   It 'checks the line' {
     (Run @('check')).Code | Should -Be 11
     Run @() | Out-Null
