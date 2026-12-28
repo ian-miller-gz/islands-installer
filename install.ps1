@@ -233,6 +233,25 @@ function Take-Lock {
   Settle
 }
 
+# Launchers up to 0.2.20 start this inside the folder that is to be moved, and
+# hand on their open log. Windows moves no folder that a process works in or
+# holds a file of. So such a run starts again outside, through the shell of the
+# system, which hands on no file, and this one ends.
+function Leave {
+  if ($Wait -le 0 -or -not $PSCommandPath) { return }
+  $here = [System.IO.Path]::GetFullPath([System.IO.Directory]::GetCurrentDirectory())
+  if (-not "$here\".StartsWith("$Prefix\", [System.StringComparison]::OrdinalIgnoreCase)) { return }
+  $self = [System.IO.Path]::GetFullPath($PSCommandPath)
+  $given = "-NoProfile -ExecutionPolicy Bypass -File `"$self`" $Command -Prefix `"$Prefix`" -Wait $Wait"
+  if ($Channel) { $given += " -Channel $Channel" }
+  if ($Version) { $given += " -Version $Version" }
+  if ($NoBin) { $given += ' -NoBin' } elseif ($Bin) { $given += " -Bin `"$Bin`"" }
+  if ($Restart) { $given += ' -Restart' }
+  if ($Force) { $given += ' -Force' }
+  Start-Process powershell -ArgumentList $given -WorkingDirectory ([System.IO.Path]::GetTempPath()) -WindowStyle Hidden
+  exit 0
+}
+
 function Outlast([int]$limit) {
   foreach ($tenth in 1..$limit) {
     if (-not (Get-Process -Id $Wait -ErrorAction SilentlyContinue)) { return $true }
@@ -404,6 +423,7 @@ function Do-Rollback {
   Launch
 }
 
+Leave
 $Work = Join-Path ([System.IO.Path]::GetTempPath()) ("islands-installer-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Work | Out-Null
 if ($PSCommandPath -and (Test-Path $PSCommandPath)) { Copy-Item -Path $PSCommandPath -Destination (Join-Path $Work 'self.ps1') }
