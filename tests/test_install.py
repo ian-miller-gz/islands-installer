@@ -100,6 +100,9 @@ def test_update_carries_what_the_asset_does_not_ship(home, served):
   store = prefix(root) / 'cartridges' / '.store' / 'sound'
   store.mkdir(parents=True)
   (store / 'manifest.yaml').write_text('name: sound\n')
+  core = prefix(root) / 'cartridges' / '.core' / 'monitor'
+  core.mkdir()
+  (core / 'manifest.yaml').write_text('name: monitor\n')
   (prefix(root) / 'configs' / 'links.yaml').write_text('links: [sound]\n')
   (prefix(root) / 'logs').mkdir()
   (prefix(root) / 'logs' / 'island.log').write_text('ran\n')
@@ -111,6 +114,8 @@ def test_update_carries_what_the_asset_does_not_ship(home, served):
   assert updated.stdout.strip() == 'installed 0.4.2'
   assert record(root)['version'] == '0.4.2'
   assert (store / 'manifest.yaml').read_text() == 'name: sound\n'
+  assert (core / 'manifest.yaml').read_text() == 'name: monitor\n'
+  assert (core.parent / 'launcher' / 'manifest.yaml').exists()
   assert (prefix(root) / 'configs' / 'links.yaml').exists()
   assert (prefix(root) / 'configs' / 'make.yaml').read_text() == 'ENGINE_VERSION: 0.4.2\n'
   assert (prefix(root) / 'logs' / 'island.log').exists()
@@ -273,11 +278,11 @@ def test_run_refreshes_an_older_seated_installer(home):
   seat = prefix(root) / 'installer' / 'install.sh'
   seat.write_text('#!/bin/sh\necho old\n')
   record = prefix(root) / 'installed.yaml'
-  record.write_text(record.read_text().replace('installer: 1.0.2', 'installer: 0.9.0'))
+  record.write_text(record.read_text().replace('installer: 1.0.3', 'installer: 0.9.0'))
   again = run(env, 'run')
   assert again.returncode == 0, again.stderr
   assert seat.read_text() == INSTALL.read_text()
-  assert 'installer: 1.0.2' in record.read_text()
+  assert 'installer: 1.0.3' in record.read_text()
 
 
 def test_usage_refuses_a_channel_with_a_version(home):
@@ -285,4 +290,4 @@ def test_usage_refuses_a_channel_with_a_version(home):
   assert run(env, '--channel', 'latest', '--version', '0.4.1').returncode == 2
   assert run(env, '--channel', 'nightly').returncode == 2
   assert run(env, '--bogus').returncode == 2
-  assert run(env, 'version').stdout.strip() == '1.0.2'
+  assert run(env, 'version').stdout.strip() == '1.0.3'

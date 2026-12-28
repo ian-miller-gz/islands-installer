@@ -21,7 +21,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$InstallerVersion = '1.0.2'
+$InstallerVersion = '1.0.3'
 $Forge = if ($env:ISLANDS_FORGE) { $env:ISLANDS_FORGE } else { 'https://github.com' }
 $Api = if ($env:ISLANDS_API) { $env:ISLANDS_API } else { 'https://api.github.com' }
 $Owner = if ($env:ISLANDS_OWNER) { $env:ISLANDS_OWNER } else { 'ian-miller-gz' }
@@ -33,6 +33,7 @@ $Extension = 'zip'
 $Islands = @('build\Island.exe', 'build\islands.exe')
 $Reefs = @('build\Reef.exe', 'build\reef.exe')
 $Carried = @('cartridges', 'configs')
+$Core = '.core'
 $WaitLimit = 60
 $Record = 'installed.yaml'
 
@@ -180,6 +181,11 @@ function Carry([string]$from, [string]$to) {
     if ($Carried -contains $entry.Name) {
       foreach ($inner in Get-ChildItem -Force $entry.FullName) {
         Carry-Entry $inner.FullName (Join-Path $to (Join-Path $entry.Name $inner.Name))
+      }
+      $seat = Join-Path $entry.Name $Core
+      if (-not (Test-Path (Join-Path $from $seat))) { continue }
+      foreach ($inner in Get-ChildItem -Force (Join-Path $from $seat)) {
+        Carry-Entry $inner.FullName (Join-Path $to (Join-Path $seat $inner.Name))
       }
     } else {
       Carry-Entry $entry.FullName (Join-Path $to $entry.Name)

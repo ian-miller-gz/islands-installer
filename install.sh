@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -eu
 
-INSTALLER_VERSION=1.0.2
+INSTALLER_VERSION=1.0.3
 FORGE="${ISLANDS_FORGE:-https://github.com}"
 API="${ISLANDS_API:-https://api.github.com}"
 OWNER="${ISLANDS_OWNER:-ian-miller-gz}"
@@ -13,6 +13,7 @@ PLATFORM=linux-x64
 EXTENSION=tar.gz
 HOSTS="build/Island build/Reef"
 CARRIED="cartridges configs"
+CORE=.core
 WAIT_LIMIT=60
 RECORD=installed.yaml
 
@@ -178,9 +179,9 @@ carry() {
     name="${entry##*/}"
     [ "$name" = "$RECORD" ] && continue
     if shared "$name"; then
-      for inner in "$entry"/* "$entry"/.[!.]*; do
+      for inner in "$entry"/* "$entry"/.[!.]* "$entry/$CORE"/*; do
         [ -e "$inner" ] || continue
-        carry_entry "$inner" "$2/$name/${inner##*/}"
+        carry_entry "$inner" "$2/$name/${inner#"$entry"/}"
       done
     else
       carry_entry "$entry" "$2/$name"

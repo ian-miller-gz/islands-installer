@@ -40,9 +40,9 @@ hosts, before anything on disk changes.
 
 The asset owns what it ships. Every path in the replaced prefix that
 the asset does not ship is carried into the new one: a child of
-`cartridges/` or `configs/` the asset lacks (`cartridges/.store/*`,
-`configs/links.yaml`, `configs/release.yaml`), and any other top-level
-entry (`logs/`). `installed.yaml` is the installer's own and is written
+`cartridges/`, `cartridges/.core/` or `configs/` the asset lacks
+(`cartridges/.store/*`, `configs/links.yaml`, `configs/release.yaml`),
+and any other top-level entry (`logs/`). `installed.yaml` is the installer's own and is written
 fresh. The replaced prefix stays as `<prefix>.previous`; `rollback`
 swaps it back and carries the same way.
 
