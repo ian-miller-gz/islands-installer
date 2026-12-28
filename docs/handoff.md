@@ -25,6 +25,13 @@ stands down on every platform.
 | offering | the launcher's prompt | update, later, skip this version |
 | updating | `<prefix>/installer/install.sh update --channel <followed> --wait <pid> --restart` spawned detached, then `SIGTERM` | the installer waits for the launcher to exit, swaps the prefix, starts `build/Island` |
 
+`update --wait <pid>` prints `ready X.Y.Z` once the new engine is
+downloaded, checked and unpacked, so the one that waits can stay open
+until then. It is never replaced while it runs: after a minute the
+installer gives up with exit 13 and changes nothing. After any failure
+`--restart` starts the engine that stands, unless the one that waits is
+still there.
+
 On Windows the same two commands run `install.ps1` through
 `powershell -NoProfile -ExecutionPolicy Bypass -File`.
 
@@ -37,7 +44,8 @@ offline start runs what is installed.
 `check` makes one or two requests to the forge and no change on disk,
 so it can run at every start without a lock. `update` takes
 `<prefix>.lock`; a second launcher starting during an update sees the
-lock and runs what is installed.
+lock and runs what is installed. The lock names its holder, and one
+whose holder is gone is taken over.
 
 ## Developers
 

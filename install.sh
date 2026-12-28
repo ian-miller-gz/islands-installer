@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -eu
 
-INSTALLER_VERSION=1.0.3
+INSTALLER_VERSION=1.0.4
 FORGE="${ISLANDS_FORGE:-https://github.com}"
 API="${ISLANDS_API:-https://api.github.com}"
 OWNER="${ISLANDS_OWNER:-ian-miller-gz}"
@@ -14,8 +14,10 @@ EXTENSION=tar.gz
 HOSTS="build/Island build/Reef"
 CARRIED="cartridges configs"
 CORE=.core
-WAIT_LIMIT=60
+WAIT_LIMIT=600      # tenths of a second, for the host that asked to go
+LEAVE_LIMIT=50      # the same, after a failure
 RECORD=installed.yaml
+MOVING=.moving      # stands in a replaced folder until all of the user's is out
 
 command=install
 channel=
@@ -75,7 +77,7 @@ recorded() {
 }
 
 record() {
-  cat > "$prefix/$RECORD" <<RECORD
+  cat > "$4/$RECORD" <<RECORD
 version: $1
 channel: $2
 platform: $PLATFORM
@@ -151,20 +153,22 @@ download() {
   say "$actual"
 }
 
+# The new engine is laid out beside the folder it replaces, on the same disk:
+# every move of the swap is then a rename, which happens whole or not at all.
 unpack() {
-  mkdir -p "$work/tree"
-  tar -xzf "$work/$(asset_name "$1")" -C "$work/tree"
-  [ -d "$work/tree/$ENGINE" ] || fail "the asset has no $ENGINE/ folder"
+  rm -rf "$next"
+  mkdir -p "$next"
+  tar -xzf "$work/$(asset_name "$1")" -C "$next"
+  [ -d "$next/$ENGINE" ] || fail "the asset has no $ENGINE/ folder"
   for host in $HOSTS; do
-    [ -f "$work/tree/$ENGINE/$host" ] || fail "the asset has no $host"
+    [ -f "$next/$ENGINE/$host" ] || fail "the asset has no $host"
   done
 }
 
 carry_entry() {
   [ -e "$1" ] || return 0
   [ -e "$2" ] && return 0
-  mkdir -p "$(dirname "$2")"
-  mv "$1" "$2"
+  mkdir -p "$(dirname "$2")" && mv "$1" "$2" || missed=1
 }
 
 shared() {
@@ -177,7 +181,7 @@ carry() {
   for entry in "$1"/* "$1"/.[!.]*; do
     [ -e "$entry" ] || continue
     name="${entry##*/}"
-    [ "$name" = "$RECORD" ] && continue
+    case "$name" in "$RECORD"|"$MOVING") continue ;; esac
     if shared "$name"; then
       for inner in "$entry"/* "$entry"/.[!.]* "$entry/$CORE"/*; do
         [ -e "$inner" ] || continue
@@ -189,48 +193,89 @@ carry() {
   done
 }
 
-lock() {
-  mkdir -p "$(dirname "$prefix")"
-  mkdir "$prefix.lock" 2>/dev/null || fail "another installer holds $prefix.lock"
-  trap 'rm -rf "$prefix.lock" "$work"' EXIT INT TERM
-}
-
 alive() {
   kill -0 "$1" 2>/dev/null || return 1
   [ -r "/proc/$1/status" ] || return 0
   ! grep -q '^State:[[:space:]]*Z' "/proc/$1/status"
 }
 
+# The lock names its holder: one an installer was killed over is taken over.
+lock() {
+  mkdir -p "$(dirname "$prefix")"
+  holder="$(cat "$prefix.lock/pid" 2>/dev/null)" || holder=
+  if [ -n "$holder" ] && ! alive "$holder"; then rm -rf "$prefix.lock"; fi
+  mkdir "$prefix.lock" 2>/dev/null || fail "another installer holds $prefix.lock"
+  say "$$" > "$prefix.lock/pid"
+  trap finish EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  settle
+}
+
+# Whatever ended the run: the user's things are back under the prefix, and
+# whoever waited for a restart gets one, from the engine that stands.
+finish() {
+  code=$?
+  set +e
+  settle
+  rm -rf "$next" "$work" "$prefix.lock"
+  [ "$code" = 0 ] || relaunch
+}
+
 await() {
   [ -n "$wait_pid" ] || return 0
+  say "ready $version"
   waited=0
   while alive "$wait_pid"; do
-    [ "$waited" -lt "$WAIT_LIMIT" ] || { say "pid $wait_pid still runs"; break; }
-    sleep 1
+    [ "$waited" -lt "$WAIT_LIMIT" ] || fail "pid $wait_pid still runs" 13
+    sleep 0.1
     waited=$((waited + 1))
   done
 }
 
+# Put the engine at $1 in the prefix's place and bring over what the user
+# has. Nothing of the user's ever stands anywhere but in the prefix or in
+# the folder beside it that was the prefix, and that one says so.
 swap() {
   rm -rf "$prefix.previous"
   if [ -d "$prefix" ]; then
+    : > "$prefix/$MOVING"
     mv "$prefix" "$prefix.previous"
-    carry "$prefix.previous" "$work/tree/$ENGINE"
   fi
-  mv "$work/tree/$ENGINE" "$prefix"
+  mv "$1" "$prefix"
+  settle
+}
+
+# Finish a swap, also one an earlier run was stopped in.
+settle() {
+  [ -f "$prefix.previous/$MOVING" ] || return 0
+  if [ -d "$prefix" ]; then
+    missed=0
+    carry "$prefix.previous" "$prefix"
+    [ "$missed" = 0 ] || { say "not everything was brought over from $prefix.previous" >&2; return 1; }
+    rm -f "$prefix.previous/$MOVING"
+  else
+    mv "$prefix.previous" "$prefix" || return 1
+  fi
+  rm -f "$prefix/$MOVING"
 }
 
 self_url() { say "$FORGE/$OWNER/$INSTALLER/releases/latest/download/install.sh"; }
 
-place() {
-  seat="$prefix/installer/install.sh"
-  mkdir -p "$prefix/installer"
+# The installer's own copy, in the engine at $1.
+seat() {
+  mkdir -p "$1/installer"
   if [ -f "$work/self.sh" ]; then
-    cp "$work/self.sh" "$seat"
+    cp "$work/self.sh" "$1/installer/install.sh"
   else
-    fetch "$(self_url)" "$seat" || { rm -f "$seat"; say "installer not placed"; }
+    fetch "$(self_url)" "$1/installer/install.sh" ||
+      { rm -rf "$1/installer"; say "installer not placed"; return 0; }
   fi
-  [ -f "$seat" ] && chmod 755 "$seat"
+  chmod 755 "$1/installer/install.sh"
+}
+
+link() {
+  seat="$prefix/installer/install.sh"
   [ -n "$bin" ] || return 0
   mkdir -p "$bin"
   ln -sfn "$prefix/${HOSTS%% *}" "$bin/islands"
@@ -241,6 +286,20 @@ place() {
 launch() {
   [ "$restart" = 1 ] || return 0
   (cd "$prefix" && setsid nohup "$prefix/${HOSTS%% *}" >/dev/null 2>&1 &)
+}
+
+# After a failure. The host that asked may still be there, or on its way out.
+relaunch() {
+  [ -x "$prefix/${HOSTS%% *}" ] || return 0
+  if [ -n "$wait_pid" ]; then
+    waited=0
+    while alive "$wait_pid"; do
+      [ "$waited" -lt "$LEAVE_LIMIT" ] || return 0
+      sleep 0.1
+      waited=$((waited + 1))
+    done
+  fi
+  launch
 }
 
 do_check() {
@@ -271,10 +330,11 @@ do_install() {
   fi
   sum="$(download "$version")"
   unpack "$version"
+  record "$version" "$line" "$sum" "$next/$ENGINE"
+  seat "$next/$ENGINE"
   await
-  swap
-  record "$version" "$line" "$sum"
-  place
+  swap "$next/$ENGINE"
+  link
   say "installed $version"
   launch
 }
@@ -284,10 +344,11 @@ do_run() {
   if [ -z "$current" ]; then
     lock
     do_install
-    rm -rf "$prefix.lock" "$work"
+    finish
     trap - EXIT INT TERM
   elif [ "$(recorded installer)" != "$INSTALLER_VERSION" ]; then
-    place
+    seat "$prefix"
+    link
     sed -i "s/^installer: .*/installer: $INSTALLER_VERSION/" "$prefix/$RECORD"
   fi
   cd "$prefix" && exec "$prefix/${HOSTS%% *}" "$@"
@@ -296,16 +357,19 @@ do_run() {
 do_rollback() {
   [ -d "$prefix.previous" ] || fail "nothing at $prefix.previous"
   [ -d "$prefix" ] || fail "nothing at $prefix"
+  version="$(sed -n 's/^version:[[:space:]]*//p' "$prefix.previous/$RECORD" | head -1)"
   await
-  carry "$prefix" "$prefix.previous"
-  mv "$prefix" "$work/undone"
-  mv "$prefix.previous" "$prefix"
-  mv "$work/undone" "$prefix.previous"
-  place
+  rm -rf "$next"
+  mkdir -p "$next"
+  mv "$prefix.previous" "$next/$ENGINE"
+  seat "$next/$ENGINE"
+  swap "$next/$ENGINE"
+  link
   say "installed $(recorded version)"
   launch
 }
 
+next="$prefix.next"
 work="$(mktemp -d)"
 case "$0" in *install.sh) [ -f "$0" ] && cp "$0" "$work/self.sh" ;; esac
 case "$command" in

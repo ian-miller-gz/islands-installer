@@ -278,11 +278,11 @@ def test_run_refreshes_an_older_seated_installer(home):
   seat = prefix(root) / 'installer' / 'install.sh'
   seat.write_text('#!/bin/sh\necho old\n')
   record = prefix(root) / 'installed.yaml'
-  record.write_text(record.read_text().replace('installer: 1.0.3', 'installer: 0.9.0'))
+  record.write_text(record.read_text().replace('installer: 1.0.4', 'installer: 0.9.0'))
   again = run(env, 'run')
   assert again.returncode == 0, again.stderr
   assert seat.read_text() == INSTALL.read_text()
-  assert 'installer: 1.0.3' in record.read_text()
+  assert 'installer: 1.0.4' in record.read_text()
 
 
 def test_usage_refuses_a_channel_with_a_version(home):
@@ -290,4 +290,118 @@ def test_usage_refuses_a_channel_with_a_version(home):
   assert run(env, '--channel', 'latest', '--version', '0.4.1').returncode == 2
   assert run(env, '--channel', 'nightly').returncode == 2
   assert run(env, '--bogus').returncode == 2
-  assert run(env, 'version').stdout.strip() == '1.0.3'
+  assert run(env, 'version').stdout.strip() == '1.0.4'
+
+
+SHIM = '''#!/bin/sh
+count=$(($(cat "$SHIM_COUNT") + 1))
+echo "$count" > "$SHIM_COUNT"
+if [ "$count" = "$SHIM_STOP" ]; then
+  [ "$SHIM_HOW" = kill ] && kill -9 "$PPID"
+  exit 1
+fi
+exec {real} "$@"
+'''
+
+
+def broken_off(home, how, stop):
+  """An update from 0.4.1 to 0.4.2 whose move number `stop` fails, or whose
+  installer is killed outright there; answers whether that move was reached."""
+  root, env = home
+  tools = root / 'tools'
+  tools.mkdir()
+  (tools / 'mv').write_text(SHIM.format(real=shutil.which('mv')))
+  (tools / 'mv').chmod(0o755)
+  count = root / 'count'
+  count.write_text('0')
+  broken = dict(env, PATH=f'{tools}:{env["PATH"]}', SHIM_COUNT=str(count),
+                SHIM_STOP=str(stop), SHIM_HOW=how)
+  done = run(broken, '--version', '0.4.2')
+  return int(count.read_text()) >= stop, done
+
+
+def users_files(home):
+  """What a user has beside the engine: a program, and recordings."""
+  root, _ = home
+  program = prefix(root) / 'cartridges' / 'sound' / 'manifest.yaml'
+  take = prefix(root) / 'recordings' / 'take.wav'
+  for file in program, take:
+    file.parent.mkdir(parents=True)
+    file.write_text('mine\n')
+  return program, take
+
+
+@pytest.mark.parametrize('stop', range(1, 8))
+def test_a_failed_move_leaves_the_users_files_and_an_engine(home, stop):
+  root, env = home
+  run(env, check=True)
+  files = users_files(home)
+  reached, done = broken_off(home, 'fail', stop)
+  for file in files:
+    assert file.exists() and file.read_text() == 'mine\n', done.stderr
+  assert (prefix(root) / 'build' / 'Island').exists()
+  assert record(root)['version'] in ('0.4.1', '0.4.2')
+  if not reached:
+    assert done.returncode == 0 and record(root)['version'] == '0.4.2'
+  assert not (prefix(root).parent / 'islands.lock').exists()
+  assert not (prefix(root).parent / 'islands.next').exists()
+
+
+@pytest.mark.parametrize('stop', range(1, 8))
+def test_a_killed_update_is_made_good_by_the_next(home, stop):
+  root, env = home
+  run(env, check=True)
+  files = users_files(home)
+  broken_off(home, 'kill', stop)
+  again = run(env, '--version', '0.4.2')
+  assert again.returncode == 0, again.stderr
+  assert record(root)['version'] == '0.4.2'
+  for file in files:
+    assert file.exists() and file.read_text() == 'mine\n'
+  assert (prefix(root).parent / 'islands.previous' / 'configs' / 'make.yaml').exists()
+
+
+def test_a_failed_update_starts_the_engine_that_stands(home, served):
+  root, env = home
+  forge_root, _ = served
+  run(env, check=True)
+  mark = root / 'mark'
+  sidecar = next(forge_root.rglob('islands-0.4.2-linux-x64.tar.gz.sha256'))
+  sidecar.write_text('0' * 64 + '  islands-0.4.2-linux-x64.tar.gz\n')
+  gone = subprocess.run(['sh', '-c', 'true & echo $!'], text=True, capture_output=True).stdout.strip()
+  failed = run(dict(env, ISLANDS_MARK=str(mark)), '--version', '0.4.2', '--wait', gone, '--restart')
+  assert failed.returncode == 20
+  for _ in range(50):
+    if mark.exists():
+      break
+    time.sleep(0.1)
+  assert mark.read_text().strip() == '0.4.1'
+
+
+def test_the_one_who_waits_is_told_and_never_replaced_while_it_runs(home):
+  root, env = home
+  run(env, check=True)
+  script = root / 'impatient' / 'install.sh'
+  script.parent.mkdir()
+  script.write_text(INSTALL.read_text().replace('WAIT_LIMIT=600', 'WAIT_LIMIT=5').replace('LEAVE_LIMIT=50', 'LEAVE_LIMIT=2'))
+  mark = root / 'mark'
+  held = subprocess.run(['sh', str(script), '--version', '0.4.2', '--wait', str(os.getpid()), '--restart'],
+                        env=dict(env, ISLANDS_MARK=str(mark)), text=True, capture_output=True)
+  assert held.returncode == 13
+  assert held.stdout == 'ready 0.4.2\n'
+  assert record(root)['version'] == '0.4.1'
+  time.sleep(0.5)
+  assert not mark.exists()
+
+
+def test_a_lock_whose_holder_is_gone_is_taken_over(home):
+  root, env = home
+  lock = prefix(root).parent / 'islands.lock'
+  lock.mkdir(parents=True)
+  gone = subprocess.run(['sh', '-c', 'echo $$'], text=True, capture_output=True).stdout
+  (lock / 'pid').write_text(gone)
+  assert run(env).returncode == 0
+  lock.mkdir()
+  (lock / 'pid').write_text(f'{os.getpid()}\n')
+  assert run(env, 'update').returncode == 1
+  assert lock.exists()

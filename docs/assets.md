@@ -46,6 +46,17 @@ and any other top-level entry (`logs/`). `installed.yaml` is the installer's own
 fresh. The replaced prefix stays as `<prefix>.previous`; `rollback`
 swaps it back and carries the same way.
 
+## How a prefix is replaced
+
+The new engine is unpacked, recorded and given its installer in
+`<prefix>.next`, on the same disk as the prefix. The swap is then a
+handful of renames: the prefix becomes `<prefix>.previous`, the new
+engine becomes the prefix, and what the user added is renamed across.
+Until the last of it is across, the file `.moving` stands in
+`<prefix>.previous`. A run that is stopped in between finishes the move
+before it ends, and the next run does so where that one was killed.
+Nothing the user added ever stands in a folder the installer deletes.
+
 ## Making the assets
 
 The packaging repository's release tool lays both from a built engine

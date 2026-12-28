@@ -112,6 +112,52 @@ Describe 'install.ps1' {
     (Record)['version'] | Should -Be '0.4.1'
   }
 
+  It 'leaves everything where it was when a file is held open' {
+    Run @() | Out-Null
+    $program = Join-Path $Prefix 'cartridges\sound'
+    New-Item -ItemType Directory -Path $program | Out-Null
+    $file = Join-Path $program 'manifest.yaml'
+    Set-Content $file 'name: sound'
+    $held = [System.IO.File]::Open($file, 'Open', 'Read', 'None')
+    try { $refused = Run @('-Version', '0.4.2') } finally { $held.Close() }
+    $refused.Code | Should -Not -Be 0
+    (Record)['version'] | Should -Be '0.4.1'
+    Get-Content $file | Should -Be 'name: sound'
+    Test-Path "$Prefix.lock" | Should -BeFalse
+    Test-Path "$Prefix.next" | Should -BeFalse
+    $done = Run @('-Version', '0.4.2')
+    $done.Code | Should -Be 0 -Because $done.Text
+    Get-Content $file | Should -Be 'name: sound'
+  }
+
+  It 'makes good an update that was killed between its moves' {
+    Run @() | Out-Null
+    $program = Join-Path $Prefix 'cartridges\sound'
+    New-Item -ItemType Directory -Path $program | Out-Null
+    Set-Content (Join-Path $program 'manifest.yaml') 'name: sound'
+    Set-Content (Join-Path $Prefix '.moving') ''
+    [System.IO.Directory]::Move($Prefix, "$Prefix.previous")
+    $done = Run @('-Version', '0.4.2')
+    $done.Code | Should -Be 0 -Because $done.Text
+    Get-Content (Join-Path $program 'manifest.yaml') | Should -Be 'name: sound'
+    New-Item -ItemType Directory -Path (Join-Path "$Prefix.previous" 'recordings') | Out-Null
+    Set-Content (Join-Path "$Prefix.previous" 'recordings\take.wav') 'mine'
+    Set-Content (Join-Path "$Prefix.previous" '.moving') ''
+    (Run @('update', '-Channel', 'latest')).Text.Trim() | Should -Be 'up to date 0.4.2'
+    Get-Content (Join-Path $Prefix 'recordings\take.wav') | Should -Be 'mine'
+    Test-Path (Join-Path "$Prefix.previous" '.moving') | Should -BeFalse
+  }
+
+  It 'takes over the lock of an installer that is gone' {
+    New-Item -ItemType Directory -Path "$Prefix.lock" | Out-Null
+    $gone = Start-Process -FilePath cmd -ArgumentList '/c', 'exit' -PassThru -Wait
+    Set-Content (Join-Path "$Prefix.lock" 'pid') $gone.Id
+    (Run @()).Code | Should -Be 0
+    New-Item -ItemType Directory -Path "$Prefix.lock" | Out-Null
+    Set-Content (Join-Path "$Prefix.lock" 'pid') $PID
+    (Run @('update')).Code | Should -Be 1
+  }
+
   It 'refuses a wrong sum and leaves the prefix alone' {
     Run @() | Out-Null
     $sidecar = Join-Path $ForgeRoot 'ian-miller-gz\islands-packages\releases\download\0.4.2\islands-0.4.2-windows-x64.zip.sha256'
@@ -132,6 +178,6 @@ Describe 'install.ps1' {
 
   It 'refuses a channel with a version' {
     (Run @('-Channel', 'latest', '-Version', '0.4.1')).Code | Should -Be 2
-    (Run @('version')).Text.Trim() | Should -Be '1.0.3'
+    (Run @('version')).Text.Trim() | Should -Be '1.0.4'
   }
 }

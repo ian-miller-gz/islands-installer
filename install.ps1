@@ -21,7 +21,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$InstallerVersion = '1.0.3'
+$InstallerVersion = '1.0.4'
 $Forge = if ($env:ISLANDS_FORGE) { $env:ISLANDS_FORGE } else { 'https://github.com' }
 $Api = if ($env:ISLANDS_API) { $env:ISLANDS_API } else { 'https://api.github.com' }
 $Owner = if ($env:ISLANDS_OWNER) { $env:ISLANDS_OWNER } else { 'ian-miller-gz' }
@@ -34,8 +34,10 @@ $Islands = @('build\Island.exe', 'build\islands.exe')
 $Reefs = @('build\Reef.exe', 'build\reef.exe')
 $Carried = @('cartridges', 'configs')
 $Core = '.core'
-$WaitLimit = 60
+$WaitLimit = 600    # tenths of a second, for the host that asked to go
+$LeaveLimit = 50    # the same, after a failure
 $Record = 'installed.yaml'
+$Moving = '.moving' # stands in a replaced folder until all of the user's is out
 
 if (-not $Prefix) {
   $Prefix = if ($env:ISLANDS_HOME) { $env:ISLANDS_HOME } else { Join-Path $env:LOCALAPPDATA 'Islands' }
@@ -50,8 +52,11 @@ elseif (-not $Bin) {
 }
 $Prefix = [System.IO.Path]::GetFullPath($Prefix)
 $Previous = "$Prefix.previous"
+$Next = "$Prefix.next"
 $Lock = "$Prefix.lock"
 $Work = $null
+$Held = $false      # this run holds the lock
+$Settled = $false   # this run ended well
 
 function Say([string]$text) { [Console]::Out.Write("$text`n") }
 function Fail([string]$text, [int]$code = 1) {
@@ -59,9 +64,17 @@ function Fail([string]$text, [int]$code = 1) {
   Finish
   exit $code
 }
+# Whatever ended the run: the user's things are back under the prefix, and
+# whoever waited for a restart gets one, from the engine that stands.
 function Finish {
-  if ($Work -and (Test-Path $Work)) { Remove-Item -Recurse -Force $Work }
-  if (Test-Path $Lock) { Remove-Item -Recurse -Force $Lock }
+  if ($Held) {
+    try { Settle } catch { [Console]::Error.Write("install.ps1: $_`n") }
+    if (Test-Path $Next) { Remove-Item -Recurse -Force $Next -ErrorAction SilentlyContinue }
+    Remove-Item -Recurse -Force $Lock -ErrorAction SilentlyContinue
+    $script:Held = $false
+    if (-not $Settled) { Relaunch }
+  }
+  if ($Work -and (Test-Path $Work)) { Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue }
 }
 
 if ($Command -eq 'version') { Say $InstallerVersion; exit 0 }
@@ -76,10 +89,10 @@ function Recorded([string]$key) {
   return ''
 }
 
-function Write-Record([string]$version, [string]$channel, [string]$sum) {
+function Write-Record([string]$version, [string]$channel, [string]$sum, [string]$root) {
   $stamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
   $text = "version: $version`nchannel: $channel`nplatform: $Platform`nsha256: $sum`ninstalled: $stamp`ninstaller: $InstallerVersion`n"
-  [System.IO.File]::WriteAllText((Join-Path $Prefix $Record), $text)
+  [System.IO.File]::WriteAllText((Join-Path $root $Record), $text)
 }
 
 function Fetch([string]$url, [string]$path) {
@@ -148,10 +161,12 @@ function Download([string]$version) {
   return $actual
 }
 
+# The new engine is laid out beside the folder it replaces, on the same disk:
+# every move of the swap is then a rename, which happens whole or not at all.
 function Unpack([string]$version) {
-  $tree = Join-Path $Work 'tree'
-  Expand-Archive -Path (Join-Path $Work (Asset-Name $version)) -DestinationPath $tree
-  $root = Join-Path $tree $Engine
+  if (Test-Path $Next) { Remove-Item -Recurse -Force $Next }
+  Expand-Archive -Path (Join-Path $Work (Asset-Name $version)) -DestinationPath $Next
+  $root = Join-Path $Next $Engine
   if (-not (Test-Path $root)) { Fail "the asset has no $Engine/ folder" }
   if (-not (Host-Of $root $Islands)) { Fail "the asset has no build\Island.exe" }
   if (-not (Host-Of $root $Reefs)) { Fail "the asset has no build\Reef.exe" }
@@ -177,7 +192,7 @@ function Carry-Entry([string]$from, [string]$to) {
 function Carry([string]$from, [string]$to) {
   if (-not (Test-Path $from)) { return }
   foreach ($entry in Get-ChildItem -Force $from) {
-    if ($entry.Name -eq $Record) { continue }
+    if ($entry.Name -eq $Record -or $entry.Name -eq $Moving) { continue }
     if ($Carried -contains $entry.Name) {
       foreach ($inner in Get-ChildItem -Force $entry.FullName) {
         Carry-Entry $inner.FullName (Join-Path $to (Join-Path $entry.Name $inner.Name))
@@ -196,44 +211,91 @@ function Carry([string]$from, [string]$to) {
 function Take-Lock {
   $parent = Split-Path $Prefix -Parent
   if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent | Out-Null }
+  # The lock names its holder: one an installer was killed over is taken over.
+  $file = Join-Path $Lock 'pid'
+  if (Test-Path $file) {
+    $holder = [int](Get-Content $file -First 1)
+    if (-not (Get-Process -Id $holder -ErrorAction SilentlyContinue)) {
+      Remove-Item -Recurse -Force $Lock -ErrorAction SilentlyContinue
+    }
+  }
   try {
     New-Item -ItemType Directory -Path $Lock -ErrorAction Stop | Out-Null
   } catch {
     [Console]::Error.Write("install.ps1: another installer holds $Lock`n")
     exit 1
   }
+  $script:Held = $true
+  [System.IO.File]::WriteAllText($file, "$PID`n")
+  Settle
+}
+
+function Outlast([int]$limit) {
+  foreach ($tenth in 1..$limit) {
+    if (-not (Get-Process -Id $Wait -ErrorAction SilentlyContinue)) { return $true }
+    Start-Sleep -Milliseconds 100
+  }
+  return $false
 }
 
 function Await {
   if ($Wait -le 0) { return }
-  $waited = 0
-  while (Get-Process -Id $Wait -ErrorAction SilentlyContinue) {
-    if ($waited -ge $WaitLimit) { Say "pid $Wait still runs"; break }
-    Start-Sleep -Seconds 1
-    $waited += 1
-  }
+  Say "ready $Version"
+  if (-not (Outlast $WaitLimit)) { Fail "pid $Wait still runs" 13 }
 }
 
+# Put the engine at $root in the prefix's place and bring over what the user
+# has. Nothing of the user's ever stands anywhere but in the prefix or in the
+# folder beside it that was the prefix, and that one says so.
 function Swap([string]$root) {
   if (Test-Path $Previous) { Remove-Item -Recurse -Force $Previous }
   if (Test-Path $Prefix) {
-    Move-Item -Path $Prefix -Destination $Previous
-    Carry $Previous $root
+    [System.IO.File]::WriteAllText((Join-Path $Prefix $Moving), '')
+    Rename $Prefix $Previous
   }
-  Move-Item -Path $root -Destination $Prefix
+  Rename $root $Prefix
+  Settle
 }
 
-function Place {
-  $seat = Join-Path $Prefix 'installer'
+# A folder something still holds open for a moment (a scanner, the host on
+# its way out) refuses its new name: ask again before giving up.
+function Rename([string]$from, [string]$to) {
+  foreach ($try in 1..20) {
+    try { [System.IO.Directory]::Move($from, $to); return } catch { $refused = $_ }
+    Start-Sleep -Milliseconds 250
+  }
+  throw $refused
+}
+
+# Finish a swap, also one an earlier run was stopped in.
+function Settle {
+  $mark = Join-Path $Previous $Moving
+  if (-not (Test-Path $mark)) { return }
+  if (Test-Path $Prefix) {
+    Carry $Previous $Prefix
+    Remove-Item -Force $mark
+  } else {
+    Rename $Previous $Prefix
+  }
+  Remove-Item -Force (Join-Path $Prefix $Moving) -ErrorAction SilentlyContinue
+}
+
+# The installer's own copy, in the engine at $root.
+function Seat([string]$root) {
+  $seat = Join-Path $root 'installer'
   if (-not (Test-Path $seat)) { New-Item -ItemType Directory -Path $seat | Out-Null }
   $self = Join-Path $seat 'install.ps1'
   $kept = Join-Path $Work 'self.ps1'
   if (Test-Path $kept) {
     Copy-Item -Path $kept -Destination $self -Force
   } elseif (-not (Fetch "$Forge/$Owner/$Installer/releases/latest/download/install.ps1" $self)) {
-    Remove-Item -Force $self -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $seat -ErrorAction SilentlyContinue
     Say 'installer not placed'
   }
+}
+
+function Link {
+  $self = Join-Path $Prefix 'installer\install.ps1'
   if (-not $Bin) { return }
   if (-not (Test-Path $Bin)) { New-Item -ItemType Directory -Path $Bin | Out-Null }
   $island = Host-Of $Prefix $Islands
@@ -249,6 +311,14 @@ function Launch {
   if (-not $Restart) { return }
   $island = Host-Of $Prefix $Islands
   Start-Process -FilePath $island -WorkingDirectory $Prefix | Out-Null
+}
+
+# After a failure. The host that asked may still be there, or on its way out.
+function Relaunch {
+  if (-not $Restart) { return }
+  if (-not (Test-Path $Prefix) -or -not (Host-Of $Prefix $Islands)) { return }
+  if ($Wait -gt 0 -and -not (Outlast $LeaveLimit)) { return }
+  Launch
 }
 
 function Do-Check {
@@ -275,6 +345,7 @@ function Do-Install {
   }
   if ($Version -eq $current -and -not $Force) {
     Say "up to date $current"
+    $script:Settled = $true
     Launch
     if ($Command -eq 'run') { return }
     Finish
@@ -282,10 +353,12 @@ function Do-Install {
   }
   $sum = Download $Version
   $root = Unpack $Version
+  Write-Record $Version $line $sum $root
+  Seat $root
   Await
   Swap $root
-  Write-Record $Version $line $sum
-  Place
+  Link
+  $script:Settled = $true
   Say "installed $Version"
   Launch
 }
@@ -296,7 +369,8 @@ function Do-Run {
     Do-Install
     Finish
   } elseif ((Recorded 'installer') -ne $InstallerVersion) {
-    Place
+    Seat $Prefix
+    Link
     $path = Join-Path $Prefix $Record
     $text = (Get-Content $path) -replace '^installer: .*', "installer: $InstallerVersion"
     [System.IO.File]::WriteAllText($path, (($text -join "`n") + "`n"))
@@ -312,13 +386,17 @@ function Do-Run {
 function Do-Rollback {
   if (-not (Test-Path $Previous)) { Fail "nothing at $Previous" }
   if (-not (Test-Path $Prefix)) { Fail "nothing at $Prefix" }
+  $was = Get-Content (Join-Path $Previous $Record) | Where-Object { $_ -match '^version:' } | Select-Object -First 1
+  $script:Version = ($was -replace '^version:\s*', '')
   Await
-  Carry $Prefix $Previous
-  $undone = Join-Path $Work 'undone'
-  Move-Item -Path $Prefix -Destination $undone
-  Move-Item -Path $Previous -Destination $Prefix
-  Move-Item -Path $undone -Destination $Previous
-  Place
+  if (Test-Path $Next) { Remove-Item -Recurse -Force $Next }
+  New-Item -ItemType Directory -Path $Next | Out-Null
+  $root = Join-Path $Next $Engine
+  Rename $Previous $root
+  Seat $root
+  Swap $root
+  Link
+  $script:Settled = $true
   Say "installed $(Recorded 'version')"
   Launch
 }
