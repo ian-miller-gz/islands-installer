@@ -24,7 +24,7 @@ $ProgressPreference = 'SilentlyContinue'
 # and Windows PowerShell finds no Get-FileHash there: this version's come first.
 $env:PSModulePath = "$(Join-Path $PSHOME 'Modules');$env:PSModulePath"
 
-$InstallerVersion = '1.0.4'
+$InstallerVersion = '1.0.5'
 $Forge = if ($env:ISLANDS_FORGE) { $env:ISLANDS_FORGE } else { 'https://github.com' }
 $Api = if ($env:ISLANDS_API) { $env:ISLANDS_API } else { 'https://api.github.com' }
 $Owner = if ($env:ISLANDS_OWNER) { $env:ISLANDS_OWNER } else { 'ian-miller-gz' }

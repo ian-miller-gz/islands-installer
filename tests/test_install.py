@@ -278,11 +278,11 @@ def test_run_refreshes_an_older_seated_installer(home):
   seat = prefix(root) / 'installer' / 'install.sh'
   seat.write_text('#!/bin/sh\necho old\n')
   record = prefix(root) / 'installed.yaml'
-  record.write_text(record.read_text().replace('installer: 1.0.4', 'installer: 0.9.0'))
+  record.write_text(record.read_text().replace('installer: 1.0.5', 'installer: 0.9.0'))
   again = run(env, 'run')
   assert again.returncode == 0, again.stderr
   assert seat.read_text() == INSTALL.read_text()
-  assert 'installer: 1.0.4' in record.read_text()
+  assert 'installer: 1.0.5' in record.read_text()
 
 
 def test_usage_refuses_a_channel_with_a_version(home):
@@ -290,7 +290,7 @@ def test_usage_refuses_a_channel_with_a_version(home):
   assert run(env, '--channel', 'latest', '--version', '0.4.1').returncode == 2
   assert run(env, '--channel', 'nightly').returncode == 2
   assert run(env, '--bogus').returncode == 2
-  assert run(env, 'version').stdout.strip() == '1.0.4'
+  assert run(env, 'version').stdout.strip() == '1.0.5'
 
 
 SHIM = '''#!/bin/sh
