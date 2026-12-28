@@ -85,6 +85,9 @@ Describe 'install.ps1' {
     $store = Join-Path $Prefix 'cartridges\.store\sound'
     New-Item -ItemType Directory -Path $store | Out-Null
     Set-Content (Join-Path $store 'manifest.yaml') 'name: sound'
+    $core = Join-Path $Prefix 'cartridges\.core\monitor'
+    New-Item -ItemType Directory -Path $core | Out-Null
+    Set-Content (Join-Path $core 'manifest.yaml') 'name: monitor'
     Set-Content (Join-Path $Prefix 'configs\links.yaml') 'links: [sound]'
     (Run @('update')).Text.Trim() | Should -Be 'up to date 0.4.1'
     & $Python -I (Join-Path $Here 'forge.py') $ForgeRoot --version 0.4.1 --version 0.4.2 `
@@ -93,6 +96,8 @@ Describe 'install.ps1' {
     $updated.Code | Should -Be 0 -Because $updated.Text
     (Record)['version'] | Should -Be '0.4.2'
     Test-Path (Join-Path $store 'manifest.yaml') | Should -BeTrue
+    Test-Path (Join-Path $core 'manifest.yaml') | Should -BeTrue
+    Test-Path (Join-Path $Prefix 'cartridges\.core\launcher\manifest.yaml') | Should -BeTrue
     Test-Path (Join-Path $Prefix 'configs\links.yaml') | Should -BeTrue
     Get-Content (Join-Path $Prefix 'configs\make.yaml') | Should -Be 'ENGINE_VERSION: 0.4.2'
     Get-Content (Join-Path "$Prefix.previous" 'configs\make.yaml') | Should -Be 'ENGINE_VERSION: 0.4.1'
@@ -127,6 +132,6 @@ Describe 'install.ps1' {
 
   It 'refuses a channel with a version' {
     (Run @('-Channel', 'latest', '-Version', '0.4.1')).Code | Should -Be 2
-    (Run @('version')).Text.Trim() | Should -Be '1.0.2'
+    (Run @('version')).Text.Trim() | Should -Be '1.0.3'
   }
 }
